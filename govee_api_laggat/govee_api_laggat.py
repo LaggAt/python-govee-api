@@ -99,57 +99,6 @@ class Govee(object):
         return datetime.timestamp(datetime.now())
 
     @property
-    def rate_limit_total(self):
-        """Rate limit is counted down from this value."""
-        if not self._api:
-            return "API not connected."
-        return self._api._limit
-
-    @property
-    def rate_limit_remaining(self):
-        """Remaining Rate limit."""
-        if not self._api:
-            return "API not connected."
-        return self._api._limit_remaining
-
-    @property
-    def rate_limit_reset(self):
-        """UTC time in seconds when the rate limit will be reset."""
-        if not self._api:
-            return "API not connected."
-        return self._api._limit_reset
-
-    @property
-    def rate_limit_reset_seconds(self):
-        """Seconds until the rate limit will be reset."""
-        if not self._api:
-            return "API not connected."
-        return self._api._limit_reset - self._utcnow()
-
-    @property
-    def rate_limit_on(self):
-        """Remaining calls that trigger rate limiting.
-
-        Defaults to 5, which means there is some room for other clients.
-        """
-        if not self._api:
-            return "API not connected."
-        return self._api._rate_limit_on
-
-    @rate_limit_on.setter
-    def rate_limit_on(self, val):
-        """Set the remaining calls that trigger rate limiting."""
-        if not self._api:
-            return "API not connected."
-        if val > self._api._limit:
-            raise GoveeError(
-                f"Rate limiter threshold {val} must be below {self._limit}"
-            )
-        if val < 1:
-            raise GoveeError(f"Rate limiter threshold {val} must be above 1")
-        self._api._rate_limit_on = val
-
-    @property
     def config_offline_is_off(self):
         """Get the global config option config_offline_is_off."""
         return self._config_offline_is_off
