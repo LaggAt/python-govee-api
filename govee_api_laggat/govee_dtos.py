@@ -18,8 +18,6 @@ class GoveeDevice(object):
     device: str  # name of the device, must e unique
     model: str  # model information
     device_name: str  # custom name of that device configured by user
-    controllable: bool  # is the device controllable?
-    retrievable: bool  # do we get state from Govee API for this device?
     support_cmds: List[str]  # list of all supported commands
     support_turn: bool  # on/off is supported
     support_brightness: bool  # brightness control is supported

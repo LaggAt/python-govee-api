@@ -332,14 +332,14 @@ class Govee(object):
 
     async def turn_on(self, device: Union[str, GoveeDevice]) -> Tuple[bool, str]:
         """Turn on a device, return success and error message."""
-        return await self._turn(device, "on")
+        return await self._turn(device, 1)
 
     async def turn_off(self, device: Union[str, GoveeDevice]) -> Tuple[bool, str]:
         """Turn off a device, return success and error message."""
-        return await self._turn(device, "off")
+        return await self._turn(device, 0)
 
     async def _turn(
-        self, device: Union[str, GoveeDevice], onOff: str
+        self, device: Union[str, GoveeDevice], onOff: int
     ) -> Tuple[bool, str]:
         """Turn command called by turn_on and turn_off."""
         success = False

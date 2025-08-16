@@ -11,10 +11,10 @@ from govee_api_laggat.govee_dtos import GoveeDevice, GoveeSource
 
 _LOGGER = logging.getLogger(__name__)
 
-_API_BASE_URL = "https://developer-api.govee.com"
-_API_DEVICES = _API_BASE_URL + "/v1/devices"
-_API_DEVICES_CONTROL = _API_BASE_URL + "/v1/devices/control"
-_API_DEVICES_STATE = _API_BASE_URL + "/v1/devices/state"
+_API_BASE_URL = "https://openapi.api.govee.com"
+_API_DEVICES = _API_BASE_URL + "/router/api/v1/user/devices"
+_API_DEVICES_CONTROL = _API_BASE_URL + "/router/api/v1/device/control"
+_API_DEVICES_STATE = _API_BASE_URL + "/router/api/v1/device/state"
 # API rate limit header keys
 _RATELIMIT_TOTAL = "Rate-Limit-Total"  # The maximum number of requests you're permitted to make per minute.
 _RATELIMIT_REMAINING = "Rate-Limit-Remaining"  # The number of requests remaining in the current rate limit window.
@@ -79,7 +79,7 @@ class GoveeApi(object):
     def _getHeaders(self, auth: bool):
         """Return Request headers with/without authentication."""
         if auth:
-            return {"Govee-API-Key": self._api_key}
+            return {"Govee-API-Key": self._api_key, "Content-Type": "application/json"}
         return {}
 
     @asynccontextmanager
@@ -87,6 +87,16 @@ class GoveeApi(object):
         """API HTTP Put call."""
         async with self._api_request_internal(
             lambda: self._session.put(
+                url=url, headers=self._getHeaders(auth), json=json
+            )
+        ) as response:
+            yield response
+
+    @asynccontextmanager
+    async def _api_post(self, *, auth=True, url: str, json):
+        """API HTTP Post call."""
+        async with self._api_request_internal(
+            lambda: self._session.post(
                 url=url, headers=self._getHeaders(auth), json=json
             )
         ) as response:
@@ -237,19 +247,17 @@ class GoveeApi(object):
                 result = await response.json()
                 if (
                     "data" in result
-                    and "devices" in result["data"]
-                    and isinstance(result["data"]["devices"], list)
+                    and isinstance(result["data"], list)
                 ):
                     timestamp = self._govee._utcnow()
                     learning_infos = await self._govee._learning_storage._read_cached()
 
-                    for item in result["data"]["devices"]:
+                    for item in result["data"]:
                         device_str = item["device"]
                         if device_str in self._govee._devices.keys():
                             # already in list
                             continue
-                        model_str = item["model"]
-                        is_retrievable = item["retrievable"]
+                        model_str = item["sku"]
 
                         # assuming defaults for learned/configured values
                         learned_set_brightness_max = None
@@ -257,8 +265,6 @@ class GoveeApi(object):
                         before_set_brightness_turn_on = False
                         config_offline_is_off = False  # effenctive state
                         # defaults by some conditions
-                        if not is_retrievable:
-                            learned_get_brightness_max = -1
                         if model_str == "H6104":
                             before_set_brightness_turn_on = True
 
@@ -276,18 +282,24 @@ class GoveeApi(object):
                             )
                             config_offline_is_off = learning_info.config_offline_is_off
 
-                        # create device DTO
+                        # Extract capabilities from new API
+                        capabilities = item.get("capabilities", [])
+
+                        # Helper to check if a capability exists
+                        def has_capability(instance_name: str) -> bool:
+                            return any(cap.get("instance") == instance_name for cap in capabilities)
+
                         self._govee._devices[device_str] = GoveeDevice(
                             device=device_str,
                             model=model_str,
                             device_name=item["deviceName"],
-                            controllable=item["controllable"],
-                            retrievable=is_retrievable,
-                            support_cmds=item["supportCmds"],
-                            support_turn="turn" in item["supportCmds"],
-                            support_brightness="brightness" in item["supportCmds"],
-                            support_color="color" in item["supportCmds"],
-                            support_color_tem="colorTem" in item["supportCmds"],
+                            # You could store the full capabilities list instead of old supportCmds
+                            support_cmds=[cap.get("instance") for cap in capabilities],
+                            support_turn=has_capability("powerSwitch"),
+                            support_brightness=has_capability("brightness"),
+                            support_color=has_capability("colorRgb"),
+                            support_color_tem=has_capability("colorTemperatureK"),
+                            # defaults for state
                             # defaults for state
                             online=True,
                             power_state=False,
@@ -319,10 +331,10 @@ class GoveeApi(object):
 
     def _is_success_result_message(self, result) -> bool:
         """Given an aiohttp result checks if it is a success result."""
-        return "message" in result and result["message"] == "Success"
+        return "msg" in result and result["msg"] == "success"
 
     async def _turn(
-        self, device: Union[str, GoveeDevice], onOff: str
+        self, device: Union[str, GoveeDevice], onOff: int
     ) -> Tuple[bool, str]:
         """Turn command called by turn_on and turn_off."""
         success = False
@@ -331,9 +343,10 @@ class GoveeApi(object):
         if not device:
             err = f"Invalid device {device_str}, {device}"
         else:
-            command = "turn"
+            command = "powerSwitch"
+            type = "devices.capabilities.on_off"
             params = onOff
-            result, err = await self._control(device, command, params)
+            result, err = await self._control(device, command, type, params)
             success = False
             if not err:
                 success = self._is_success_result_message(result)
@@ -371,7 +384,8 @@ class GoveeApi(object):
                 brightness_set = brightness_set_100
                 brightness_result = brightness_result_100
             command = "brightness"
-            result, err = await self._control(device, command, brightness_set)
+            type = "devices.capabilities.range"
+            result, err = await self._control(device, command, type, brightness_set)
             if err:
                 # try again with 0-100 range
                 if "API-Error 400" in err:  # Unsupported Cmd Value
@@ -414,8 +428,9 @@ class GoveeApi(object):
         elif color_temp < 2000 or color_temp > 9000:
             err = f"set_color_temp: invalid value {color_temp}, allowed range 2000-9000"
         else:
-            command = "colorTem"
-            result, err = await self._control(device, command, color_temp)
+            command = "colorTemperatureK"
+            type = "devices.capabilities.color_setting"
+            result, err = await self._control(device, command, type, color_temp)
             if not err:
                 success = self._is_success_result_message(result)
                 if success:
@@ -427,7 +442,7 @@ class GoveeApi(object):
     async def set_color(
         self, device: Union[str, GoveeDevice], color: Tuple[int, int, int]
     ) -> Tuple[bool, str]:
-        """Set color (r, g, b) where each value may be in range 0-255 """
+        """Set color (r, g, b) where each value may be in range 0-255, converts to single int for API"""
         success = False
         err = None
         device_str, device = self._govee._get_device(device)
@@ -436,21 +451,22 @@ class GoveeApi(object):
         elif len(color) != 3:
             err = f"set_color: invalid value {color}, must be tuple with (r, g, b) values"
         else:
-            red = color[0]
-            green = color[1]
-            blue = color[2]
-            if red < 0 or red > 255:
-                err = (
-                    f"set_color: invalid value {color}, red must be within 0 .. 254"
-                )
-            elif green < 0 or green > 255:
-                err = f"set_color: invalid value {color}, green must be within 0 .. 254"
-            elif blue < 0 or blue > 255:
-                err = f"set_color: invalid value {color}, blue must be within 0 .. 254"
+            red, green, blue = color
+            if not (0 <= red <= 255):
+                err = f"set_color: invalid value {color}, red must be within 0 .. 255"
+            elif not (0 <= green <= 255):
+                err = f"set_color: invalid value {color}, green must be within 0 .. 255"
+            elif not (0 <= blue <= 255):
+                err = f"set_color: invalid value {color}, blue must be within 0 .. 255"
             else:
-                command = "color"
-                command_color = {"r": red, "g": green, "b": blue}
-                result, err = await self._control(device, command, command_color)
+                # Convert RGB tuple to integer using your formula
+                rgb_int = ((red & 0xFF) << 16) | ((green & 0xFF) << 8) | (blue & 0xFF)
+
+                command = "colorRgb"
+                type = "devices.capabilities.color_setting"
+                command_color = rgb_int
+
+                result, err = await self._control(device, command, type, command_color)
                 if not err:
                     success = self._is_success_result_message(result)
                     if success:
@@ -466,19 +482,16 @@ class GoveeApi(object):
         return seconds_lock
 
     async def _control(
-        self, device: Union[str, GoveeDevice], command: str, params: Any
+        self, device: Union[str, GoveeDevice], command: str, type: str, params: Any
     ) -> Tuple[Any, str]:
         """Control led strips and bulbs."""
         device_str, device = self._govee._get_device(device)
-        cmd = {"name": command, "value": params}
+        cmd = {"type": type, "instance": command, "value": params}
         _LOGGER.debug(f"control {device_str}: {cmd}")
         result = None
         err = None
         if not device:
             err = f"Invalid device {device_str}, {device}"
-        elif not device.controllable:
-            err = f"Device {device.device} is not controllable"
-            _LOGGER.debug(f"control {device_str} not possible: {err}")
         elif command not in device.support_cmds:
             err = f"Command {command} not in supported commands on device {device.device}"
             _LOGGER.warning(f"control {device_str} not possible: {err}")
@@ -491,9 +504,10 @@ class GoveeApi(object):
                     f"control {device_str} is locked for {seconds_locked} seconds. Command waiting: {cmd}"
                 )
                 await asyncio.sleep(seconds_locked)
-            json = {"device": device.device, "model": device.model, "cmd": cmd}
+            payload = {"device": device.device, "sku": device.model, "capability": cmd}
+            json = {"requestId": "uuid", "payload": payload}
             await self.rate_limit_delay()
-            async with self._api_put(
+            async with self._api_post(
                 url=_API_DEVICES_CONTROL, json=json
             ) as response:
                 if response.status == 200:
@@ -513,110 +527,108 @@ class GoveeApi(object):
     async def _get_device_state(
         self, device: Union[str, GoveeDevice]
     ) -> Tuple[GoveeDevice, str]:
-        """Get state for one specific device."""
+        """Get state for one specific device using the new API response format."""
         device_str, device = self._govee._get_device(device)
         result = None
         err = None
         seconds_locked = self._get_lock_seconds(device.lock_get_until)
+
         if not device:
             err = f"Invalid device {device_str}"
-        elif not device.retrievable:
-            # device {device_str} isn't able to return state, return 'history' state
-            self._govee._update_state(
-                GoveeSource.HISTORY, device_str, "source", GoveeSource.HISTORY
-            )
-            result = device
-        elif seconds_locked:
-            # we just changed something, return state from history
-            self._govee._update_state(
-                GoveeSource.HISTORY, device_str, "source", GoveeSource.HISTORY
-            )
+            return device, err
+
+        if seconds_locked:
+            # Return cached state if still locked
+            self._govee._update_state(GoveeSource.HISTORY, device_str, "source", GoveeSource.HISTORY)
             result = device
             _LOGGER.debug(
-                f'state object returned from cache: {result}, next state for {result.device} from api allowed in {seconds_locked} seconds'
+                f"State object returned from cache: {result}, "
+                f"next state for {result.device} from API allowed in {seconds_locked} seconds"
+            )
+            return result, err
+
+        # Prepare API request
+        params = {"device": device.device, "sku": device.model}
+        json_payload = {"requestId": "uuid", "payload": params}
+
+        async with self._api_post(url=_API_DEVICES_STATE, json=json_payload) as response:
+            if response.status != 200:
+                result = device
+                err_text = await response.text()
+                err = f"API-Error {response.status}: {err_text}"
+                return result, err
+
+            json_obj = await response.json()
+            if not json_obj:
+                err = "API returned OK but no valid JSON."
+                return device, err
+
+            # Initialize defaults
+            prop_online = False
+            prop_power_state = False
+            prop_brightness = 0
+            prop_color = (0, 0, 0)
+            prop_color_temp = 0
+
+            try:
+                for cap in json_obj["payload"]["capabilities"]:
+                    cap_type = cap.get("type")
+                    instance = cap.get("instance")
+                    value = cap.get("state", {}).get("value")
+
+                    if cap_type == "devices.capabilities.online" and instance == "online":
+                        prop_online = bool(value)
+                    elif cap_type == "devices.capabilities.on_off" and instance == "powerSwitch":
+                        prop_power_state = value == 1
+                    elif cap_type == "devices.capabilities.range" and instance == "brightness":
+                        prop_brightness = int(value)
+                    elif cap_type == "devices.capabilities.color_setting" and instance == "colorRgb":
+                        # API gives RGB as integer — convert to tuple
+                        prop_color = (
+                            (value >> 16) & 0xFF,
+                            (value >> 8) & 0xFF,
+                            value & 0xFF,
+                        )
+                    elif cap_type == "devices.capabilities.color_setting" and instance == "colorTemperatureK":
+                        prop_color_temp = int(value)
+                    else:
+                        _LOGGER.debug(f"Unknown capability: {cap}")
+
+            except Exception as e:
+                err = f"Error parsing API response: {e}"
+                return device, err
+
+            # Handle offline → force power_state = False
+            if not prop_online and (
+                (self._govee.config_offline_is_off is not None and self._govee.config_offline_is_off)
+                or (self._govee.config_offline_is_off is None and device.config_offline_is_off)
+            ):
+                prop_power_state = False
+
+            # Auto-brightness learning
+            if device.learned_get_brightness_max is None or (
+                device.learned_get_brightness_max == 100 and prop_brightness > 100
+            ):
+                device.learned_get_brightness_max = 100
+                if prop_brightness > 100:
+                    device.learned_get_brightness_max = 254
+                await self._govee._learn(device)
+
+            if device.learned_get_brightness_max == 100:
+                # scale range 0-100 → 0-254
+                prop_brightness = math.floor(prop_brightness * 254 / 100)
+
+            # Update device state
+            self._govee._update_state(GoveeSource.API, device, "error", None)
+            self._govee._update_state(GoveeSource.API, device, "online", prop_online)
+            self._govee._update_state(GoveeSource.API, device, "power_state", prop_power_state)
+            self._govee._update_state(GoveeSource.API, device, "brightness", prop_brightness)
+            self._govee._update_state(GoveeSource.API, device, "color", prop_color)
+            self._govee._update_state(GoveeSource.API, device, "color_temp", prop_color_temp)
+
+            result = device
+            _LOGGER.debug(
+                f"State returned from API: {json_obj}, resulting state object: {result}"
             )
 
-        else:
-            params = {"device": device.device, "model": device.model}
-            async with self._api_get(url=_API_DEVICES_STATE, params=params) as response:
-                if response.status == 200:
-                    json_obj = await response.json()
-                    if not json_obj:
-                        err = "API returned OK but no valid JSON."
-                        result = device
-                    else:
-                        prop_online = False
-                        prop_power_state = False
-                        prop_brightness = False
-                        prop_color = (0, 0, 0)
-                        prop_color_temp = 0
-
-                        for prop in json_obj["data"]["properties"]:
-                            # somehow these are all dicts with one element
-                            if "online" in prop:
-                                prop_online = prop["online"] in [True, "true"]
-                            elif "powerState" in prop:
-                                prop_power_state = prop["powerState"] == "on"
-                            elif "brightness" in prop:
-                                prop_brightness = prop["brightness"]
-                            elif "color" in prop:
-                                prop_color = (
-                                    prop["color"]["r"],
-                                    prop["color"]["g"],
-                                    prop["color"]["b"],
-                                )
-                            elif "colorTemInKelvin" in prop:
-                                prop_color_temp = prop["colorTemInKelvin"]
-                            else:
-                                _LOGGER.debug(f"unknown state property '{prop}'")
-
-                        if not prop_online and (
-                            self._govee.config_offline_is_off is not None
-                            and self._govee.config_offline_is_off
-                            or self._govee.config_offline_is_off is None
-                            and device.config_offline_is_off
-                        ):
-                            prop_power_state = False
-                        # autobrightness learning
-                        if device.learned_get_brightness_max is None or (
-                            device.learned_get_brightness_max == 100
-                            and prop_brightness > 100
-                        ):
-                            device.learned_get_brightness_max = (
-                                100  # assumption, as we didn't get anything higher
-                            )
-                            if prop_brightness > 100:
-                                device.learned_get_brightness_max = 254
-                            await self._govee._learn(device)
-                        if device.learned_get_brightness_max == 100:
-                            # scale range 0-100 up to 0-254
-                            prop_brightness = math.floor(prop_brightness * 254 / 100)
-
-                        self._govee._update_state(
-                            GoveeSource.API, device, "error", None
-                        )
-                        self._govee._update_state(
-                            GoveeSource.API, device, "online", prop_online
-                        )
-                        self._govee._update_state(
-                            GoveeSource.API, device, "power_state", prop_power_state
-                        )
-                        self._govee._update_state(
-                            GoveeSource.API, device, "brightness", prop_brightness
-                        )
-                        self._govee._update_state(
-                            GoveeSource.API, device, "color", prop_color
-                        )
-                        self._govee._update_state(
-                            GoveeSource.API, device, "color_temp", prop_color_temp
-                        )
-                        result = device
-
-                        _LOGGER.debug(
-                            f"state returned from API: {json_obj}, resulting state object: {result}"
-                        )
-                else:
-                    result = device
-                    errText = await response.text()
-                    err = f"API-Error {response.status}: {errText}"
         return result, err
