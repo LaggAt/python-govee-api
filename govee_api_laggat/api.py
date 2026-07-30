@@ -322,7 +322,7 @@ class GoveeApi(object):
         return "message" in result and result["message"] == "Success"
 
     async def _turn(
-        self, device: Union[str, GoveeDevice], onOff: str
+        self, device: Union[str, GoveeDevice], onOff: str, socket: str = None
     ) -> Tuple[bool, str]:
         """Turn command called by turn_on and turn_off."""
         success = False
@@ -333,11 +333,22 @@ class GoveeApi(object):
         else:
             command = "turn"
             params = onOff
+
+            # --- BEGIN H5082 MODIFICATION ---
+            if device.model == "H5082" and socket is not None:
+                command = "toggle"
+                if str(socket) == "1":
+                    params = "1_1" if onOff == "on" else "1_0"
+                elif str(socket) == "2":
+                    params = "0_1" if onOff == "on" else "0_0"
+            # --- END H5082 MODIFICATION ---
+
             result, err = await self._control(device, command, params)
             success = False
             if not err:
                 success = self._is_success_result_message(result)
                 if success:
+                    # Note: You may want to expand state caching later to record per-socket power_state
                     self._govee._update_state(
                         GoveeSource.HISTORY, device, "power_state", onOff == "on"
                     )
@@ -557,6 +568,15 @@ class GoveeApi(object):
                                 prop_online = prop["online"] in [True, "true"]
                             elif "powerState" in prop:
                                 prop_power_state = prop["powerState"] == "on"
+                            
+                            # --- BEGIN H5082 MODIFICATION ---
+                            elif "toggle" in prop:
+                                # When we test the state polling locally, we can log this 
+                                # output to see exactly how Govee returns the toggle states 
+                                # and expand it to update socket-specific attributes.
+                                _LOGGER.debug(f"H5082 toggle state received: {prop['toggle']}")
+                            # --- END H5082 MODIFICATION ---
+                                
                             elif "brightness" in prop:
                                 prop_brightness = prop["brightness"]
                             elif "color" in prop:
