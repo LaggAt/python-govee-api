@@ -348,7 +348,7 @@ class GoveeApi(object):
             if not err:
                 success = self._is_success_result_message(result)
                 if success:
-                    # Note: You may want to expand state caching later to record per-socket power_state
+                    # Local optimistic history for the full plug 
                     self._govee._update_state(
                         GoveeSource.HISTORY, device, "power_state", onOff == "on"
                     )
@@ -561,6 +561,10 @@ class GoveeApi(object):
                         prop_brightness = False
                         prop_color = (0, 0, 0)
                         prop_color_temp = 0
+                        # --- BEGIN H5082 MODIFICATION ---
+                        prop_power_state_socket_1 = None
+                        prop_power_state_socket_2 = None
+                        # --- END H5082 MODIFICATION ---
 
                         for prop in json_obj["data"]["properties"]:
                             # somehow these are all dicts with one element
@@ -571,10 +575,23 @@ class GoveeApi(object):
                             
                             # --- BEGIN H5082 MODIFICATION ---
                             elif "toggle" in prop:
-                                # When we test the state polling locally, we can log this 
-                                # output to see exactly how Govee returns the toggle states 
-                                # and expand it to update socket-specific attributes.
-                                _LOGGER.debug(f"H5082 toggle state received: {prop['toggle']}")
+                                toggle_val = str(prop["toggle"])
+                                if toggle_val == "1_1":
+                                    prop_power_state_socket_1 = True
+                                    prop_power_state_socket_2 = True
+                                    prop_power_state = True
+                                elif toggle_val == "1_0":
+                                    prop_power_state_socket_1 = True
+                                    prop_power_state_socket_2 = False
+                                    prop_power_state = True
+                                elif toggle_val == "0_1":
+                                    prop_power_state_socket_1 = False
+                                    prop_power_state_socket_2 = True
+                                    prop_power_state = True
+                                elif toggle_val == "0_0":
+                                    prop_power_state_socket_1 = False
+                                    prop_power_state_socket_2 = False
+                                    prop_power_state = False
                             # --- END H5082 MODIFICATION ---
                                 
                             elif "brightness" in prop:
@@ -597,6 +614,11 @@ class GoveeApi(object):
                             and device.config_offline_is_off
                         ):
                             prop_power_state = False
+                            # --- BEGIN H5082 MODIFICATION ---
+                            prop_power_state_socket_1 = False if device.model == "H5082" else None
+                            prop_power_state_socket_2 = False if device.model == "H5082" else None
+                            # --- END H5082 MODIFICATION ---
+                            
                         # autobrightness learning
                         if device.learned_get_brightness_max is None or (
                             device.learned_get_brightness_max == 100
@@ -621,6 +643,18 @@ class GoveeApi(object):
                         self._govee._update_state(
                             GoveeSource.API, device, "power_state", prop_power_state
                         )
+                        
+                        # --- BEGIN H5082 MODIFICATION ---
+                        if prop_power_state_socket_1 is not None:
+                            self._govee._update_state(
+                                GoveeSource.API, device, "power_state_socket_1", prop_power_state_socket_1
+                            )
+                        if prop_power_state_socket_2 is not None:
+                            self._govee._update_state(
+                                GoveeSource.API, device, "power_state_socket_2", prop_power_state_socket_2
+                            )
+                        # --- END H5082 MODIFICATION ---
+                        
                         self._govee._update_state(
                             GoveeSource.API, device, "brightness", prop_brightness
                         )
