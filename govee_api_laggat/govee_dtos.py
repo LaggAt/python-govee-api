@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 
 class GoveeSource(Enum):
@@ -39,3 +39,8 @@ class GoveeDevice(object):
     learned_get_brightness_max: int  # 100 or 255, defining how we need to read brightness state for this device
     before_set_brightness_turn_on: bool  # defines if we need to send a ON command before we can set brightness
     config_offline_is_off: bool  # if the device is offline, show it as off, or show it in the last known on/off state.
+    
+    # --- BEGIN H5082 MODIFICATION ---
+    power_state_socket_1: Optional[bool] = None  # On/Off state for Outlet 1
+    power_state_socket_2: Optional[bool] = None  # On/Off state for Outlet 2
+    # --- END H5082 MODIFICATION ---
