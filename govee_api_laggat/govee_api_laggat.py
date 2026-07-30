@@ -330,22 +330,24 @@ class Govee(object):
             raise GoveeDeviceNotFound(device_str)
         return device_str, device
 
-    async def turn_on(self, device: Union[str, GoveeDevice]) -> Tuple[bool, str]:
+    # --- BEGIN H5082 MODIFICATION ---
+    async def turn_on(self, device: Union[str, GoveeDevice], socket: str = None) -> Tuple[bool, str]:
         """Turn on a device, return success and error message."""
-        return await self._turn(device, "on")
+        return await self._turn(device, "on", socket=socket)
 
-    async def turn_off(self, device: Union[str, GoveeDevice]) -> Tuple[bool, str]:
+    async def turn_off(self, device: Union[str, GoveeDevice], socket: str = None) -> Tuple[bool, str]:
         """Turn off a device, return success and error message."""
-        return await self._turn(device, "off")
+        return await self._turn(device, "off", socket=socket)
 
     async def _turn(
-        self, device: Union[str, GoveeDevice], onOff: str
+        self, device: Union[str, GoveeDevice], onOff: str, socket: str = None
     ) -> Tuple[bool, str]:
         """Turn command called by turn_on and turn_off."""
         success = False
         if self._api:
-            return await self._api._turn(device, onOff)
+            return await self._api._turn(device, onOff, socket=socket)
         return success, ERR_MESSAGE_NO_ACTIVE_IMPL
+    # --- END H5082 MODIFICATION ---
 
     async def set_brightness(
         self, device: Union[str, GoveeDevice], brightness: int
