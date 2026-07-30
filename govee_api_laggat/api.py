@@ -23,7 +23,7 @@ _RATELIMIT_RESET_MAX_SECONDS = (
     180  # The maximum time in seconds to wait for a rate limit reset
 )
 
-# return state from hisory for n seconds after controlling the device
+# return state from history for n seconds after controlling the device
 DELAY_GET_FOLLOWING_SET_SECONDS = 2
 # do not send another control within n seconds after controlling the device
 DELAY_SET_FOLLOWING_SET_SECONDS = 1
@@ -104,7 +104,7 @@ class GoveeApi(object):
 
     @asynccontextmanager
     async def _api_request_internal(self, request_lambda):
-        """API Methond handling all HTTP calls.
+        """API Method handling all HTTP calls.
 
         This also handles:
         - rate-limiting
@@ -116,10 +116,8 @@ class GoveeApi(object):
             async with request_lambda() as response:
                 self._govee._set_online(True)  # we got something, so we are online
                 self._track_rate_limit(response)
-                # return the async content manager response
                 yield response
         except aiohttp.ClientError as ex:
-            # we are offline
             self._govee._set_online(False)
             err = "error from aiohttp: %s" % repr(ex)
         except Exception as ex:
@@ -153,11 +151,9 @@ class GoveeApi(object):
             try:
                 self._limit = int(response.headers[_RATELIMIT_TOTAL])
                 self._limit_remaining = int(response.headers[_RATELIMIT_REMAINING])
-                # reset rate limiting with maximum
                 limit_reset = self._govee._utcnow() + _RATELIMIT_RESET_MAX_SECONDS
                 limit_reset_api = float(response.headers[_RATELIMIT_RESET])
                 if limit_reset_api < limit_reset:
-                    # api returns valid values for rate limit reset seconds
                     limit_reset = limit_reset_api
                 self._limit_reset = limit_reset
                 _LOGGER.debug(
@@ -171,9 +167,7 @@ class GoveeApi(object):
 
     async def rate_limit_delay(self):
         """Delay a call when rate limiting is active."""
-        # do we have requests left?
         if self.rate_limit_remaining <= self.rate_limit_on:
-            # do we need to sleep?
             sleep_sec = self.rate_limit_reset_seconds
             if sleep_sec > 0:
                 _LOGGER.warning(
@@ -183,35 +177,26 @@ class GoveeApi(object):
 
     @property
     def rate_limit_total(self):
-        """Rate limit is counted down from this value."""
         return self._limit
 
     @property
     def rate_limit_remaining(self):
-        """Remaining Rate limit."""
         return self._limit_remaining
 
     @property
     def rate_limit_reset(self):
-        """UTC time in seconds when the rate limit will be reset."""
         return self._limit_reset
 
     @property
     def rate_limit_reset_seconds(self):
-        """Seconds until the rate limit will be reset."""
         return self._limit_reset - self._govee._utcnow()
 
     @property
     def rate_limit_on(self):
-        """Remaining calls that trigger rate limiting.
-
-        Defaults to 5, which means there is some room for other clients.
-        """
         return self._rate_limit_on
 
     @rate_limit_on.setter
     def rate_limit_on(self, val):
-        """Set the remaining calls that trigger rate limiting."""
         if val > self._limit:
             raise GoveeError(
                 f"Rate limiter threshold {val} must be below {self._limit}"
@@ -221,9 +206,6 @@ class GoveeApi(object):
         self._rate_limit_on = val
 
     async def check_connection(self) -> bool:
-        """Check connection to API."""
-        # TODO: remove check_connection, ping in later versions. API doesn't provide these anymore
-        # for now, we mimic check_connection by getting the device list.
         await self.get_devices()
         return self._govee.online
 
@@ -246,23 +228,19 @@ class GoveeApi(object):
                     for item in result["data"]["devices"]:
                         device_str = item["device"]
                         if device_str in self._govee._devices.keys():
-                            # already in list
                             continue
                         model_str = item["model"]
                         is_retrievable = item["retrievable"]
 
-                        # assuming defaults for learned/configured values
                         learned_set_brightness_max = None
                         learned_get_brightness_max = None
                         before_set_brightness_turn_on = False
-                        config_offline_is_off = False  # effenctive state
-                        # defaults by some conditions
+                        config_offline_is_off = False
                         if not is_retrievable:
                             learned_get_brightness_max = -1
                         if model_str == "H6104":
                             before_set_brightness_turn_on = True
 
-                        # load learned/configured values
                         if device_str in learning_infos:
                             learning_info = learning_infos[device_str]
                             learned_set_brightness_max = (
@@ -276,7 +254,6 @@ class GoveeApi(object):
                             )
                             config_offline_is_off = learning_info.config_offline_is_off
 
-                        # create device DTO
                         self._govee._devices[device_str] = GoveeDevice(
                             device=device_str,
                             model=model_str,
@@ -288,7 +265,6 @@ class GoveeApi(object):
                             support_brightness="brightness" in item["supportCmds"],
                             support_color="color" in item["supportCmds"],
                             support_color_tem="colorTem" in item["supportCmds"],
-                            # defaults for state
                             online=True,
                             power_state=False,
                             brightness=0,
@@ -304,27 +280,23 @@ class GoveeApi(object):
                             before_set_brightness_turn_on=before_set_brightness_turn_on,
                             config_offline_is_off=config_offline_is_off,
                         )
-                        # inform client on new devices
                         self._govee.events.new_device(self._govee._devices[device_str])
-
                 else:
                     _LOGGER.info(
-                        "API is connected, but there are no devices connected via Govee API. You may want to use Govee Home to pair your devices and connect them to WIFI."
+                        "API is connected, but there are no devices connected via Govee API."
                     )
             else:
                 result = await response.text()
                 err = f"API-Error {response.status}: {result}"
-        # cache last get_devices result
         return self._govee.devices, err
 
     def _is_success_result_message(self, result) -> bool:
-        """Given an aiohttp result checks if it is a success result."""
         return "message" in result and result["message"] == "Success"
 
     async def _turn(
         self, device: Union[str, GoveeDevice], onOff: str, socket: str = None
     ) -> Tuple[bool, str]:
-        """Turn command called by turn_on and turn_off."""
+        """Turn command called by turn_on and turn_off supporting H5082 dual socket toggling."""
         success = False
         err = None
         device_str, device = self._govee._get_device(device)
@@ -348,7 +320,6 @@ class GoveeApi(object):
             if not err:
                 success = self._is_success_result_message(result)
                 if success:
-                    # Local optimistic history for the full plug 
                     self._govee._update_state(
                         GoveeSource.HISTORY, device, "power_state", onOff == "on"
                     )
@@ -357,7 +328,6 @@ class GoveeApi(object):
     async def set_brightness(
         self, device: Union[str, GoveeDevice], brightness: int
     ) -> Tuple[bool, str]:
-        """Set brightness to 0-254."""
         success = False
         err = None
         device_str, device = self._govee._get_device(device)
@@ -368,9 +338,7 @@ class GoveeApi(object):
         else:
             if brightness > 0 and device.before_set_brightness_turn_on:
                 await self._govee.turn_on(device)
-                # API doesn't work if we don't sleep
                 await asyncio.sleep(1)
-            # set brightness as 0..254
             brightness_set = brightness
             brightness_result = brightness_set
             brightness_set_100 = 0
@@ -378,15 +346,12 @@ class GoveeApi(object):
                 brightness_set_100 = max(1, math.floor(brightness * 100 / 254))
             brightness_result_100 = math.ceil(brightness_set_100 * 254 / 100)
             if device.learned_set_brightness_max == 100:
-                # set brightness as 0..100
                 brightness_set = brightness_set_100
                 brightness_result = brightness_result_100
             command = "brightness"
             result, err = await self._control(device, command, brightness_set)
             if err:
-                # try again with 0-100 range
-                if "API-Error 400" in err:  # Unsupported Cmd Value
-                    # set brightness as 0..100 as 0..254 didn't work
+                if "API-Error 400" in err:
                     brightness_set = brightness_set_100
                     brightness_result = brightness_result_100
                     result, err = await self._control(
@@ -416,7 +381,6 @@ class GoveeApi(object):
     async def set_color_temp(
         self, device: Union[str, GoveeDevice], color_temp: int
     ) -> Tuple[bool, str]:
-        """Set color temperature to 2000-9000."""
         success = False
         err = None
         device_str, device = self._govee._get_device(device)
@@ -438,7 +402,6 @@ class GoveeApi(object):
     async def set_color(
         self, device: Union[str, GoveeDevice], color: Tuple[int, int, int]
     ) -> Tuple[bool, str]:
-        """Set color (r, g, b) where each value may be in range 0-255 """
         success = False
         err = None
         device_str, device = self._govee._get_device(device)
@@ -451,9 +414,7 @@ class GoveeApi(object):
             green = color[1]
             blue = color[2]
             if red < 0 or red > 255:
-                err = (
-                    f"set_color: invalid value {color}, red must be within 0 .. 254"
-                )
+                err = f"set_color: invalid value {color}, red must be within 0 .. 254"
             elif green < 0 or green > 255:
                 err = f"set_color: invalid value {color}, green must be within 0 .. 254"
             elif blue < 0 or blue > 255:
@@ -471,7 +432,6 @@ class GoveeApi(object):
         return success, err
 
     def _get_lock_seconds(self, utcSeconds: int) -> int:
-        """Get seconds to wait."""
         seconds_lock = utcSeconds - self._govee._utcnow()
         seconds_lock = max(seconds_lock, 0)
         return seconds_lock
@@ -479,7 +439,6 @@ class GoveeApi(object):
     async def _control(
         self, device: Union[str, GoveeDevice], command: str, params: Any
     ) -> Tuple[Any, str]:
-        """Control led strips and bulbs."""
         device_str, device = self._govee._get_device(device)
         cmd = {"name": command, "value": params}
         _LOGGER.debug(f"control {device_str}: {cmd}")
@@ -489,18 +448,13 @@ class GoveeApi(object):
             err = f"Invalid device {device_str}, {device}"
         elif not device.controllable:
             err = f"Device {device.device} is not controllable"
-            _LOGGER.debug(f"control {device_str} not possible: {err}")
         elif command not in device.support_cmds:
             err = f"Command {command} not in supported commands on device {device.device}"
-            _LOGGER.warning(f"control {device_str} not possible: {err}")
         else:
             while True:
                 seconds_locked = self._get_lock_seconds(device.lock_set_until)
                 if not seconds_locked:
                     break
-                _LOGGER.debug(
-                    f"control {device_str} is locked for {seconds_locked} seconds. Command waiting: {cmd}"
-                )
                 await asyncio.sleep(seconds_locked)
             json = {"device": device.device, "model": device.model, "cmd": cmd}
             await self.rate_limit_delay()
@@ -518,13 +472,11 @@ class GoveeApi(object):
                 else:
                     text = await response.text()
                     err = f"API-Error {response.status} on command {cmd}: {text} for device {device}"
-                    _LOGGER.warning(f"control {device_str} failed: {err}")
         return result, err
 
     async def _get_device_state(
         self, device: Union[str, GoveeDevice]
     ) -> Tuple[GoveeDevice, str]:
-        """Get state for one specific device."""
         device_str, device = self._govee._get_device(device)
         result = None
         err = None
@@ -532,21 +484,15 @@ class GoveeApi(object):
         if not device:
             err = f"Invalid device {device_str}"
         elif not device.retrievable:
-            # device {device_str} isn't able to return state, return 'history' state
             self._govee._update_state(
                 GoveeSource.HISTORY, device_str, "source", GoveeSource.HISTORY
             )
             result = device
         elif seconds_locked:
-            # we just changed something, return state from history
             self._govee._update_state(
                 GoveeSource.HISTORY, device_str, "source", GoveeSource.HISTORY
             )
             result = device
-            _LOGGER.debug(
-                f'state object returned from cache: {result}, next state for {result.device} from api allowed in {seconds_locked} seconds'
-            )
-
         else:
             params = {"device": device.device, "model": device.model}
             async with self._api_get(url=_API_DEVICES_STATE, params=params) as response:
@@ -561,39 +507,12 @@ class GoveeApi(object):
                         prop_brightness = False
                         prop_color = (0, 0, 0)
                         prop_color_temp = 0
-                        # --- BEGIN H5082 MODIFICATION ---
-                        prop_power_state_socket_1 = None
-                        prop_power_state_socket_2 = None
-                        # --- END H5082 MODIFICATION ---
 
                         for prop in json_obj["data"]["properties"]:
-                            # somehow these are all dicts with one element
                             if "online" in prop:
                                 prop_online = prop["online"] in [True, "true"]
                             elif "powerState" in prop:
                                 prop_power_state = prop["powerState"] == "on"
-                            
-                            # --- BEGIN H5082 MODIFICATION ---
-                            elif "toggle" in prop:
-                                toggle_val = str(prop["toggle"])
-                                if toggle_val == "1_1":
-                                    prop_power_state_socket_1 = True
-                                    prop_power_state_socket_2 = True
-                                    prop_power_state = True
-                                elif toggle_val == "1_0":
-                                    prop_power_state_socket_1 = True
-                                    prop_power_state_socket_2 = False
-                                    prop_power_state = True
-                                elif toggle_val == "0_1":
-                                    prop_power_state_socket_1 = False
-                                    prop_power_state_socket_2 = True
-                                    prop_power_state = True
-                                elif toggle_val == "0_0":
-                                    prop_power_state_socket_1 = False
-                                    prop_power_state_socket_2 = False
-                                    prop_power_state = False
-                            # --- END H5082 MODIFICATION ---
-                                
                             elif "brightness" in prop:
                                 prop_brightness = prop["brightness"]
                             elif "color" in prop:
@@ -604,8 +523,6 @@ class GoveeApi(object):
                                 )
                             elif "colorTemInKelvin" in prop:
                                 prop_color_temp = prop["colorTemInKelvin"]
-                            else:
-                                _LOGGER.debug(f"unknown state property '{prop}'")
 
                         if not prop_online and (
                             self._govee.config_offline_is_off is not None
@@ -614,24 +531,16 @@ class GoveeApi(object):
                             and device.config_offline_is_off
                         ):
                             prop_power_state = False
-                            # --- BEGIN H5082 MODIFICATION ---
-                            prop_power_state_socket_1 = False if device.model == "H5082" else None
-                            prop_power_state_socket_2 = False if device.model == "H5082" else None
-                            # --- END H5082 MODIFICATION ---
-                            
-                        # autobrightness learning
+
                         if device.learned_get_brightness_max is None or (
                             device.learned_get_brightness_max == 100
                             and prop_brightness > 100
                         ):
-                            device.learned_get_brightness_max = (
-                                100  # assumption, as we didn't get anything higher
-                            )
+                            device.learned_get_brightness_max = 100
                             if prop_brightness > 100:
                                 device.learned_get_brightness_max = 254
                             await self._govee._learn(device)
                         if device.learned_get_brightness_max == 100:
-                            # scale range 0-100 up to 0-254
                             prop_brightness = math.floor(prop_brightness * 254 / 100)
 
                         self._govee._update_state(
@@ -643,18 +552,6 @@ class GoveeApi(object):
                         self._govee._update_state(
                             GoveeSource.API, device, "power_state", prop_power_state
                         )
-                        
-                        # --- BEGIN H5082 MODIFICATION ---
-                        if prop_power_state_socket_1 is not None:
-                            self._govee._update_state(
-                                GoveeSource.API, device, "power_state_socket_1", prop_power_state_socket_1
-                            )
-                        if prop_power_state_socket_2 is not None:
-                            self._govee._update_state(
-                                GoveeSource.API, device, "power_state_socket_2", prop_power_state_socket_2
-                            )
-                        # --- END H5082 MODIFICATION ---
-                        
                         self._govee._update_state(
                             GoveeSource.API, device, "brightness", prop_brightness
                         )
@@ -665,10 +562,6 @@ class GoveeApi(object):
                             GoveeSource.API, device, "color_temp", prop_color_temp
                         )
                         result = device
-
-                        _LOGGER.debug(
-                            f"state returned from API: {json_obj}, resulting state object: {result}"
-                        )
                 else:
                     result = device
                     errText = await response.text()
